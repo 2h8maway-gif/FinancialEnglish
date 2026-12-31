@@ -132,7 +132,7 @@ function storeGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
 function storeSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 function parseObj(raw){try{const o=JSON.parse(raw);return (o&&typeof o==='object'&&!Array.isArray(o))?o:null}catch(e){return null}}
 const clone=o=>JSON.parse(JSON.stringify(o));
-const PREF_FIELDS=['tab','lang','ch','qtype','pool','search','weakFirst','shuffle','order','quizId','qaId','glId','tabState'];
+const PREF_FIELDS=['tab','lang','ch','qtype','pool','search','weakFirst','shuffle','order','quizId','qaId','glId','tabState','frozenOrder'];
 const PROG_FIELDS=['answers','wrong','qaMarks','glMarks','bookmarks'];
 const VALID_POOLS={quiz:['all','undone','wrong','bookmark'],qa:['all','unmarked','weak','mastered','bookmark'],
  gl:['all','unmarked','weak','mastered','bookmark'],wrong:['all'],key:['all']};
@@ -140,10 +140,13 @@ function defaultTabState(){return {quiz:{pool:'all',ch:'all',qtype:'all',search:
  qa:{pool:'all',ch:'all',search:''},gl:{pool:'all',search:''},wrong:{search:''},key:{search:''}}}
 let S={tab:'quiz',lang:'both',ch:'all',qtype:'all',pool:'all',search:'',weakFirst:false,shuffle:false,order:[],
  quizId:1,qaId:DATA.qa[0].id,glId:1,answers:{},wrong:{},qaMarks:{},glMarks:{},
- bookmarks:{quiz:[],qa:[],gl:[]},tabState:defaultTabState()};
+ bookmarks:{quiz:[],qa:[],gl:[]},tabState:defaultTabState(),frozenOrder:{quiz:null,qa:null,gl:null}};
 let reveal={}; // transient: quiz id -> true (show expl without answering); qa/gl hint stages
 let redoId=null; // transient: question being re-done; its old record stays until a new answer is submitted
-let frozen={quiz:null,qa:null,gl:null}; // transient per-round list order (see frozenList)
+let frozen={quiz:null,qa:null,gl:null}; // in-memory per-round list order, mirrored to S.frozenOrder (see frozenList)
+let frozenFresh={quiz:false,qa:false,gl:false}; // true when this render computed (not restored) the round order
+let suppressRelocate=false; // explicit jump/go-to keeps its target even if already answered
+let loaded=false; // frozenList persists only after load(), never during the defaults-first render
 let lastKnown=null; // what this tab last loaded/wrote; save() only writes this tab's own changes
 function pickFields(o,fields){const r={};fields.forEach(f=>{if(o&&f in o)r[f]=clone(o[f])});return r}
 function readStored(){
@@ -201,6 +204,9 @@ function normalizeState(hadTabState){
  S.bookmarks=Object.assign({quiz:[],qa:[],gl:[]},(S.bookmarks&&typeof S.bookmarks==='object')?S.bookmarks:{});
  ['quiz','qa','gl'].forEach(k=>{if(!Array.isArray(S.bookmarks[k]))S.bookmarks[k]=[]});
  if(!Array.isArray(S.order))S.order=[];
+ if(!S.frozenOrder||typeof S.frozenOrder!=='object')S.frozenOrder={};
+ ['quiz','qa','gl'].forEach(k=>{const e=S.frozenOrder[k];
+   S.frozenOrder[k]=(e&&typeof e==='object'&&typeof e.signature==='string'&&Array.isArray(e.ids))?{signature:e.signature,ids:e.ids.slice()}:null});
  normalizeTabState(hadTabState);
 }
 function snapshot(){return clone(pickFields(S,PREF_FIELDS.concat(PROG_FIELDS)))}
@@ -222,6 +228,13 @@ function save(){
        if(JSON.stringify(S.tabState[t])!==JSON.stringify((lastKnown.tabState||{})[t]))base[t]=clone(S.tabState[t]);
      });
      mergedPrefs.tabState=base;
+   } else if(f==='frozenOrder'){
+     const base=clone(mergedPrefs.frozenOrder||{});
+     ['quiz','qa','gl'].forEach(k=>{
+       if(JSON.stringify((S.frozenOrder||{})[k]||null)!==JSON.stringify((lastKnown.frozenOrder||{})[k]||null))
+         base[k]=clone((S.frozenOrder||{})[k]||null);
+     });
+     mergedPrefs.frozenOrder=base;
    } else if(JSON.stringify(S[f])!==JSON.stringify(lastKnown[f])){
      mergedPrefs[f]=clone(S[f]);
    }
@@ -312,13 +325,35 @@ function quizList(){
  return list;
 }
 // 本轮列表冻结：答题/标记后当前题不消失、不跳位，能看完解析再点下一题；
-// 改筛选、搜索、排序或切换板块时才重新生成列表。
+// 顺序同时持久化到 S.frozenOrder，刷新页面或切换板块回来仍延续本轮顺序，
+// 不会因为未掌握优先重新排序而跳到末题。改筛选、搜索或排序才重新生成列表。
+function validFrozenIds(entry,signature,byId){
+ if(!entry||entry.signature!==signature||!Array.isArray(entry.ids))return null;
+ const seen=new Set(),ids=[];
+ entry.ids.forEach(id=>{if(byId[id]&&!seen.has(id)){seen.add(id);ids.push(id)}});
+ return ids.length?ids:null;
+}
 function frozenList(kind,compute,signature,byId){
  const cur=frozen[kind];
- if(cur&&cur.signature===signature)return cur.ids.map(id=>byId[id]).filter(Boolean);
+ if(cur&&cur.signature===signature){frozenFresh[kind]=false;return cur.ids.map(id=>byId[id]).filter(Boolean)}
+ const persisted=validFrozenIds(S.frozenOrder&&S.frozenOrder[kind],signature,byId);
+ if(persisted){
+   frozen[kind]={signature:signature,ids:persisted};
+   frozenFresh[kind]=false;
+   return persisted.map(id=>byId[id]);
+ }
  const list=compute();
- frozen[kind]={signature:signature,ids:list.map(x=>x.id)};
+ const ids=list.map(x=>x.id);
+ frozen[kind]={signature:signature,ids:ids};
+ frozenFresh[kind]=true;
+ if(!S.frozenOrder)S.frozenOrder={quiz:null,qa:null,gl:null};
+ S.frozenOrder[kind]={signature:signature,ids:ids.slice()};
+ if(loaded)save(); // persist now so a refresh keeps this round's order
  return list;
+}
+function clearFrozen(kind){ // forget round order in memory AND storage (new round / explicit jump)
+ if(kind){frozen[kind]=null;if(S.frozenOrder)S.frozenOrder[kind]=null}
+ else{frozen={quiz:null,qa:null,gl:null};S.frozenOrder={quiz:null,qa:null,gl:null}}
 }
 const QUIZ_BY_ID={};DATA.objective.forEach(o=>QUIZ_BY_ID[o.id]=o);
 const QA_BY_ID={};DATA.qa.forEach(q=>QA_BY_ID[q.id]=q);
@@ -368,7 +403,7 @@ function renderTabs(){
    stashTabState(S.tab);          // each tab keeps its own pool/chapter/search
    S.tab=b.dataset.tab;
    applyTabState(S.tab);
-   frozen={quiz:null,qa:null,gl:null};
+   frozen={quiz:null,qa:null,gl:null}; // in-memory only: persisted round order restores on return
    redoId=null;
    save();render();
  });
@@ -400,8 +435,8 @@ function renderControls(){
  c.querySelectorAll('[data-qtype]').forEach(b=>b.onclick=()=>{setFilter('qtype',b.dataset.qtype);save();render()});
  c.querySelectorAll('[data-pool]').forEach(b=>b.onclick=()=>{setFilter('pool',b.dataset.pool);save();render()});
  const wf=$('weakFirst'); if(wf)wf.onclick=()=>{S.weakFirst=!S.weakFirst;if(S.weakFirst&&S.shuffle&&!(S.order&&S.order.length))S.order=newOrder();save();render()};
- const sh=$('shuffle'); if(sh)sh.onclick=()=>{S.shuffle=!S.shuffle;if(S.shuffle)S.order=newOrder();frozen.quiz=null;const l=quizFrozenList();if(l.length)S.quizId=l[0].id;save();render()};
- const rq=$('refreshQuiz'); if(rq)rq.onclick=()=>{if(!confirm('刷新重做会清空全部作答记录和错题本（书签保留），确定重新刷一遍吗？'))return;save();S.answers={};S.wrong={};redoId=null;Object.keys(reveal).forEach(k=>{if(k[0]==='q'&&k[1]!=='a')delete reveal[k]});if(S.shuffle)S.order=newOrder();frozen.quiz=null;const l=quizFrozenList();if(l.length)S.quizId=l[0].id;save();render();window.scrollTo({top:0})};
+ const sh=$('shuffle'); if(sh)sh.onclick=()=>{S.shuffle=!S.shuffle;if(S.shuffle)S.order=newOrder();clearFrozen('quiz');const l=quizFrozenList();if(l.length)S.quizId=l[0].id;save();render()};
+ const rq=$('refreshQuiz'); if(rq)rq.onclick=()=>{if(!confirm('刷新重做会清空全部作答记录和错题本（书签保留），确定重新刷一遍吗？'))return;save();S.answers={};S.wrong={};redoId=null;Object.keys(reveal).forEach(k=>{if(k[0]==='q'&&k[1]!=='a')delete reveal[k]});if(S.shuffle)S.order=newOrder();clearFrozen('quiz');const l=quizFrozenList();if(l.length)S.quizId=l[0].id;save();render();window.scrollTo({top:0})};
  const se=$('search'); if(se)se.oninput=()=>{setFilter('search',se.value);save();renderApp()};
  const jp=$('jump');
  if(jp){
@@ -413,7 +448,7 @@ function renderControls(){
      }
      S.quizId=+v;redoId=null;
      setFilter('ch','all');setFilter('qtype','all');setFilter('pool','all');setFilter('search','');
-     frozen.quiz=null;save();render();window.scrollTo({top:0});
+     clearFrozen('quiz');suppressRelocate=true;save();render();window.scrollTo({top:0});
    };
    jp.onchange=doJump;
    jp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();doJump()}};
@@ -447,7 +482,7 @@ function bindClearFilters(){
    setFilter('pool','all');setFilter('search','');
    if(S.tab==='quiz'||S.tab==='qa')setFilter('ch','all');
    if(S.tab==='quiz')setFilter('qtype','all');
-   frozen={quiz:null,qa:null,gl:null};
+   clearFrozen();suppressRelocate=true;
    save();render();
  };
 }
@@ -503,7 +538,20 @@ function duplicateNote(o){
 function renderQuiz(){
  const list=quizFrozenList(); const app=$('app');
  if(!list.length){app.innerHTML=emptyHtml('题目');bindClearFilters();return}
- const idx=curIdx(list,S.quizId); const o=list[idx]; S.quizId=o.id;
+ let idx=curIdx(list,S.quizId);
+ if(frozenFresh.quiz&&S.weakFirst&&!suppressRelocate){
+   // Round order was just computed (e.g. first load after upgrading, or filters changed):
+   // an already-correct current question now ranks last, which would strand the user at
+   // the end with unfinished questions behind. Land on the first unfinished/wrong one.
+   const cur=list[idx];
+   const rank=o=>S.wrong[o.id]?0:(!(o.id in S.answers)?1:2);
+   if(cur&&rank(cur)===2){
+     const firstOpen=list.findIndex(o=>rank(o)<2);
+     if(firstOpen>=0){idx=firstOpen;S.quizId=list[idx].id;if(loaded)save()}
+   }
+ }
+ suppressRelocate=false;
+ const o=list[idx]; S.quizId=o.id;
  const redoing=redoId===o.id;
  const answered=!redoing&&(o.id in S.answers); const mine=S.answers[o.id];
  const showExpl=answered||reveal['q'+o.id];
@@ -561,8 +609,9 @@ function markRow(kind,id,marks){
  return '<div class="markrow"><button data-mark="weak" class="'+(m==='weak'?'on':'')+'">😵 还没记住（薄弱）</button>'+
  '<button data-mark="mastered" class="'+(m==='mastered'?'on':'')+'">✅ 已掌握</button></div>';
 }
-function bindMarks(kind,id,marks){
+function bindMarks(kind,id){
  document.querySelectorAll('[data-mark]').forEach(b=>b.onclick=()=>{
+   const marks=kind==='qa'?S.qaMarks:S.glMarks; // latest object: save() replaces it, a captured reference goes stale
    if(marks[id]===b.dataset.mark)delete marks[id]; else marks[id]=b.dataset.mark;
    save();render();
  });
@@ -592,7 +641,7 @@ function renderQA(){
  const hb=$('hint'); if(hb)hb.onclick=()=>{reveal['qa'+q.id]=stage+1;render()};
  const sa=$('showAns'); if(sa)sa.onclick=()=>{reveal['qa'+q.id]=99;render()};
  const hq=$('hideQa'); if(hq)hq.onclick=()=>{delete reveal['qa'+q.id];render()};
- bindMarks('qa',q.id,S.qaMarks); bindBookmark('qa',q.id);
+ bindMarks('qa',q.id); bindBookmark('qa',q.id);
  bindNav(list,idx,id=>S.qaId=id);
 }
 function renderGl(){
@@ -621,7 +670,7 @@ function renderGl(){
  const sd=$('showDef'); if(sd)sd.onclick=()=>{reveal['gl'+g.id]=2;render()};
  const hg=$('hideGl'); if(hg)hg.onclick=()=>{delete reveal['gl'+g.id];render()};
  app.querySelectorAll('[data-gl]').forEach(b=>b.onclick=()=>{S.glId=+b.dataset.gl;reveal['gl'+S.glId]=2;save();render();window.scrollTo({top:0})});
- bindMarks('gl',g.id,S.glMarks); bindBookmark('gl',g.id);
+ bindMarks('gl',g.id); bindBookmark('gl',g.id);
  bindNav(list,idx,id=>S.glId=id);
 }
 function goQuiz(id,redo){
@@ -629,7 +678,7 @@ function goQuiz(id,redo){
  S.tab='quiz';applyTabState('quiz');
  setFilter('ch','all');setFilter('qtype','all');setFilter('pool','all');setFilter('search','');
  S.quizId=id;redoId=redo?id:null;delete reveal['q'+id];
- frozen={quiz:null,qa:null,gl:null};
+ clearFrozen();suppressRelocate=true;
  save();render();window.scrollTo({top:0});
 }
 function renderWrong(){
@@ -708,6 +757,7 @@ $('syncImport').onclick=()=>{
  const hadTabState=!!(o&&o.tabState);
  S=Object.assign(S,pickFields(o,PREF_FIELDS.concat(PROG_FIELDS)));
  if(!hadTabState)S.tabState=defaultTabState();
+ if(!(o&&'frozenOrder' in o))S.frozenOrder={quiz:null,qa:null,gl:null};
  normalizeState(hadTabState);
  reveal={}; redoId=null; frozen={quiz:null,qa:null,gl:null};
  forceSave(); render();
@@ -720,6 +770,7 @@ document.addEventListener('keydown',e=>{
 });
 render();   // render first with defaults so a blocked storage can never blank the page
 load();
+loaded=true;
 render();
 </script>
 </body>
