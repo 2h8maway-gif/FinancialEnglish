@@ -260,6 +260,7 @@ function renderQuiz(){
  if(showExpl){
    h+='<div class="expl"><div class="t">解析</div>'+esc(o.explanation)+'</div>'+termsHtml(o.terms);
    if(answered)h+='<div class="markrow"><button id="redo">↺ 重做这题</button></div>';
+   else h+='<div class="markrow"><button id="unpeek">🙈 收起解析，回到做题</button></div>';
  }
  h+='</div>'+navHtml(list,idx,'quiz');
  app.innerHTML=h;
@@ -269,6 +270,7 @@ function renderQuiz(){
    save();render();
  });
  const pk=$('peek'); if(pk)pk.onclick=()=>{reveal['q'+o.id]=true;render()};
+ const up=$('unpeek'); if(up)up.onclick=()=>{delete reveal['q'+o.id];render()};
  const rd=$('redo'); if(rd)rd.onclick=()=>{delete S.answers[o.id];delete reveal['q'+o.id];save();render()};
  bindBookmark('quiz',o.id);
  bindNav(list,idx,id=>S.quizId=id);
@@ -303,10 +305,12 @@ function renderQA(){
    h+='<div class="markrow">'+(stage<q.points.length?'<button id="hint">💡 提示一条要点</button>':'')+
      '<button class="primary" id="showAns">显示参考答案</button></div>';
  }
+ if(stage>0)h+='<div class="markrow"><button id="hideQa">🙈 收起提示/答案，重新背</button></div>';
  h+=markRow('qa',q.id,S.qaMarks)+'</div>'+navHtml(list,idx,'qa');
  app.innerHTML=h;
  const hb=$('hint'); if(hb)hb.onclick=()=>{reveal['qa'+q.id]=stage+1;render()};
  const sa=$('showAns'); if(sa)sa.onclick=()=>{reveal['qa'+q.id]=99;render()};
+ const hq=$('hideQa'); if(hq)hq.onclick=()=>{delete reveal['qa'+q.id];render()};
  bindMarks('qa',q.id,S.qaMarks); bindBookmark('qa',q.id);
  bindNav(list,idx,id=>S.qaId=id);
 }
@@ -324,6 +328,7 @@ function renderGl(){
    h+='<div class="markrow">'+(stage<1?'<button id="hintZh">💡 提示中文译名</button>':'')+
      '<button class="primary" id="showDef">显示中英定义</button></div>';
  }
+ if(stage>0)h+='<div class="markrow"><button id="hideGl">🙈 收起译名/定义，重新背</button></div>';
  h+=markRow('gl',g.id,S.glMarks)+'</div>'+navHtml(list,idx,'gl');
  // full list below for browsing/searching
  h+='<h2 class="sec">全部名词速览</h2><div class="list">'+list.map(x=>
@@ -333,6 +338,7 @@ function renderGl(){
  app.innerHTML=h;
  const hz=$('hintZh'); if(hz)hz.onclick=()=>{reveal['gl'+g.id]=1;render()};
  const sd=$('showDef'); if(sd)sd.onclick=()=>{reveal['gl'+g.id]=2;render()};
+ const hg=$('hideGl'); if(hg)hg.onclick=()=>{delete reveal['gl'+g.id];render()};
  app.querySelectorAll('[data-gl]').forEach(b=>b.onclick=()=>{S.glId=+b.dataset.gl;reveal['gl'+S.glId]=2;save();render();window.scrollTo({top:0})});
  bindMarks('gl',g.id,S.glMarks); bindBookmark('gl',g.id);
  bindNav(list,idx,id=>S.glId=id);
