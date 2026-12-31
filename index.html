@@ -123,7 +123,7 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 const KEY='financial-english-2026-v1';
 function storeGet(){try{return localStorage.getItem(KEY)}catch(e){return null}}
 function storeSet(v){try{localStorage.setItem(KEY,v)}catch(e){}}
-let S={tab:'quiz',lang:'both',ch:'all',qtype:'all',pool:'all',search:'',weakFirst:false,
+let S={tab:'quiz',lang:'both',ch:'all',qtype:'all',pool:'all',search:'',weakFirst:false,shuffle:false,order:[],
  quizId:1,qaId:DATA.qa[0].id,glId:1,answers:{},wrong:{},qaMarks:{},glMarks:{},
  bookmarks:{quiz:[],qa:[],gl:[]}};
 let reveal={}; // transient: quiz id -> true (show expl without answering); qa/gl hint stages
@@ -151,7 +151,10 @@ function quizList(){
   (S.pool==='all'||(S.pool==='undone'&&!(o.id in S.answers))||(S.pool==='wrong'&&S.wrong[o.id])||(S.pool==='bookmark'&&S.bookmarks.quiz.includes(o.id)))&&
   matchSearch(o.stem_en+' '+o.stem_zh+' '+o.options.map(x=>x.en+x.zh).join(' ')+' '+o.terms.map(t=>t.en+t.zh).join(' ')));
  if(S.weakFirst){const rank=o=>S.wrong[o.id]?0:(!(o.id in S.answers)?1:2);list=list.slice().sort((a,b)=>rank(a)-rank(b)||a.id-b.id)}
+ else if(S.shuffle&&S.order&&S.order.length){const pos={};S.order.forEach((id,i)=>pos[id]=i);list=list.slice().sort((a,b)=>(pos[a.id]==null?9999:pos[a.id])-(pos[b.id]==null?9999:pos[b.id]))}
  return list;
+}
+function newOrder(){const ids=DATA.objective.map(o=>o.id);for(let i=ids.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));const t=ids[i];ids[i]=ids[j];ids[j]=t}return ids;}
 }
 function qaList(){
  return DATA.qa.filter(q=>
@@ -196,6 +199,8 @@ function renderControls(){
    h+='<div class="row"><span class="lab">题型</span>'+[['all','全部'],['mc','单选'],['tf','判断']].map(x=>'<button class="chip '+(S.qtype===x[0]?'on':'')+'" data-qtype="'+x[0]+'">'+x[1]+'</button>').join('')+
      '<span class="lab" style="min-width:auto">范围</span>'+[['all','全部'],['undone','未做'],['wrong','错题'],['bookmark','书签']].map(x=>'<button class="chip '+(S.pool===x[0]?'on':'')+'" data-pool="'+x[0]+'">'+x[1]+'</button>').join('')+
      '<button class="chip '+(S.weakFirst?'on':'')+'" id="weakFirst">🎯 未掌握优先</button>'+
+     '<button class="chip '+(S.shuffle?'on':'')+'" id="shuffle">🔀 打乱顺序</button>'+
+     '<button class="chip" id="refreshQuiz">🔄 刷新重做</button>'+
      '<input type="number" id="jump" placeholder="跳到题号" min="1" max="400" style="width:96px"></div>';
  }
  if(S.tab==='qa'||S.tab==='gl'){
@@ -207,6 +212,8 @@ function renderControls(){
  c.querySelectorAll('[data-qtype]').forEach(b=>b.onclick=()=>{S.qtype=b.dataset.qtype;save();render()});
  c.querySelectorAll('[data-pool]').forEach(b=>b.onclick=()=>{S.pool=b.dataset.pool;save();render()});
  const wf=$('weakFirst'); if(wf)wf.onclick=()=>{S.weakFirst=!S.weakFirst;save();render()};
+ const sh=$('shuffle'); if(sh)sh.onclick=()=>{S.shuffle=!S.shuffle;if(S.shuffle)S.order=newOrder();const l=quizList();if(l.length)S.quizId=l[0].id;save();render()};
+ const rq=$('refreshQuiz'); if(rq)rq.onclick=()=>{if(!confirm('刷新重做会清空全部作答记录和错题本（书签保留），确定重新刷一遍吗？'))return;S.answers={};S.wrong={};Object.keys(reveal).forEach(k=>{if(k[0]==='q'&&k[1]!=='a')delete reveal[k]});if(S.shuffle)S.order=newOrder();const l=quizList();if(l.length)S.quizId=l[0].id;save();render();window.scrollTo({top:0})};
  const se=$('search'); if(se)se.oninput=()=>{S.search=se.value;save();renderApp();const n=$('search');};
  const jp=$('jump'); if(jp)jp.onchange=()=>{const n=+jp.value;if(n>=1&&n<=400){S.quizId=n;S.ch='all';S.qtype='all';S.pool='all';S.search='';save();render()}};
 }
