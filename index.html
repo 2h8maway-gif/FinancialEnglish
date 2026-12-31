@@ -155,7 +155,6 @@ function quizList(){
  return list;
 }
 function newOrder(){const ids=DATA.objective.map(o=>o.id);for(let i=ids.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));const t=ids[i];ids[i]=ids[j];ids[j]=t}return ids;}
-}
 function qaList(){
  return DATA.qa.filter(q=>
   (S.ch==='all'||q.chapter===+S.ch)&&
